@@ -1,4 +1,4 @@
-export type Peran = "asisten" | "praktikan";
+export type Peran = "asisten" | "aslab" | "praktikan";
 
 export type StatusSesi = "belum_dibuka" | "dibuka" | "ditutup" | "diarsipkan";
 
@@ -51,7 +51,7 @@ export interface PengajuanIzin {
 export interface KelasPraktikum {
   id: string;
   nama: string;
-  /** Field lama dipertahankan sementara untuk migrasi data hierarki v1. */
+  asistenUids: string[];
   praktikum?: string;
   asistenUid: string;
   status: StatusKelas;
@@ -64,9 +64,12 @@ export interface Praktikum {
   kelasId: string;
   nama: string;
   asistenUid: string;
+  asistenUids: string[];
   status: StatusPraktikum;
   createdAt: string;
   updatedAt: string;
+  gracePeriodMinutes?: number;
+  lateFeeAmount?: number;
   legacyMigrasiSelesai?: boolean;
 }
 
@@ -77,8 +80,6 @@ export interface Laboratorium {
   status: StatusLaboratorium;
   createdAt: string;
   updatedAt: string;
-
-  // Opsional sementara agar data laboratorium lama tetap bisa dibaca.
   latitude?: number;
   longitude?: number;
   radiusPresensiMeter?: number;
@@ -97,6 +98,7 @@ export interface Pengguna {
   id: string;
   nama: string;
   peran: Peran;
+  roles?: Peran[];
   nim?: string;
   kelas?: string;
   kelasId?: string;
@@ -143,8 +145,38 @@ export interface Presensi {
   akurasiMeter?: number;
 }
 
+export type StatusTagihanDenda =
+  | "belum_dibayar"
+  | "menunggu_pembayaran"
+  | "lunas"
+  | "gagal";
+
+export interface TagihanDenda {
+  id: string;
+  uid: string;
+  kelasId: string;
+  praktikumId: string;
+  sesiId: string;
+  namaPraktikan: string;
+  nim: string;
+  namaKelas: string;
+  namaPraktikum: string;
+  pertemuan: number;
+  waktuHadir: string;
+  menitTerlambat: number;
+  gracePeriodMinutes: number;
+  amount: number;
+  status: StatusTagihanDenda;
+  createdAt: string;
+  updatedAt: string;
+  paymentUrl?: string;
+  paymentMethod?: string;
+  merchantOrderId?: string;
+}
+
 export interface SiprakContextValue {
   submitLeave: (sesi: Sesi, alasan: string) => Promise<PengajuanIzin>;
+  switchRole: (peran: Peran) => void;
   currentUser: Pengguna | null;
   classes: KelasPraktikum[];
   practicums: Praktikum[];
@@ -152,7 +184,7 @@ export interface SiprakContextValue {
   attendances: Presensi[];
   praktikanList: Pengguna[];
   login: (userId: string) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
   openSession: (sesi: Sesi) => Promise<void>;
   closeSession: (sesi: Sesi, catatan?: string) => Promise<void>;
   checkIn: (

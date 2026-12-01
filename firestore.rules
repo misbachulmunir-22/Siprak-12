@@ -3,18 +3,40 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function sudahLogin() {
+        function sudahLogin() {
       return request.auth != null;
     }
 
-    function asistenTerverifikasi() {
+    function penggunaMemilikiPeranUntukUid(uid, peran) {
+      return exists(
+        /databases/$(database)/documents/users/$(uid)
+      )
+        && (
+          get(
+            /databases/$(database)/documents/users/$(uid)
+          ).data.peran == peran
+          || (
+            get(
+              /databases/$(database)/documents/users/$(uid)
+            ).data.roles is list
+            && get(
+              /databases/$(database)/documents/users/$(uid)
+            ).data.roles.hasAny([peran])
+          )
+        );
+    }
+
+    function penggunaMemilikiPeran(peran) {
       return sudahLogin()
-        && exists(
-          /databases/$(database)/documents/users/$(request.auth.uid)
-        )
-        && get(
-          /databases/$(database)/documents/users/$(request.auth.uid)
-        ).data.peran == 'asisten';
+        && penggunaMemilikiPeranUntukUid(request.auth.uid, peran);
+    }
+
+    function asistenTerverifikasi() {
+      return penggunaMemilikiPeran('asisten');
+    }
+
+    function aslabTerverifikasi() {
+      return penggunaMemilikiPeran('aslab');
     }
 
     function kelasMilikAsisten(kelasId) {
@@ -24,11 +46,28 @@ service cloud.firestore {
         ).data.asistenUid == request.auth.uid;
     }
 
-    function praktikanAktifDiKelas(kelasId) {
+        function asistenDitugaskanDiPraktikum(kelasId, praktikumId) {
+      let praktikumPath =
+        /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId);
+
       return sudahLogin()
-        && get(
-          /databases/$(database)/documents/users/$(request.auth.uid)
-        ).data.peran == 'praktikan'
+        && exists(praktikumPath)
+        && (
+          get(praktikumPath).data.asistenUid == request.auth.uid
+          || (
+            get(praktikumPath).data.asistenUids is list
+            && request.auth.uid in get(praktikumPath).data.asistenUids
+          )
+        );
+    }
+
+    function praktikumMilikAsisten(kelasId, praktikumId) {
+      return kelasMilikAsisten(kelasId)
+        || asistenDitugaskanDiPraktikum(kelasId, praktikumId);
+    }
+
+    function praktikanAktifDiKelas(kelasId) {
+      return penggunaMemilikiPeran('praktikan')
         && exists(
           /databases/$(database)/documents/kelas/$(kelasId)/anggota/$(request.auth.uid)
         )
@@ -40,18 +79,17 @@ service cloud.firestore {
         ).data.status == 'aktif';
     }
 
-    function praktikumMilikAsisten(kelasId, praktikumId) {
-      return kelasMilikAsisten(kelasId)
-        && exists(/databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId))
-        && get(/databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)).data.asistenUid == request.auth.uid;
-    }
-
     function praktikanAktifDiPraktikum(kelasId, praktikumId) {
-      return sudahLogin()
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.peran == 'praktikan'
-        && exists(/databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/anggota/$(request.auth.uid))
-        && get(/databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/anggota/$(request.auth.uid)).data.uid == request.auth.uid
-        && get(/databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/anggota/$(request.auth.uid)).data.status == 'aktif';
+      return penggunaMemilikiPeran('praktikan')
+        && exists(
+          /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/anggota/$(request.auth.uid)
+        )
+        && get(
+          /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/anggota/$(request.auth.uid)
+        ).data.uid == request.auth.uid
+        && get(
+          /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/anggota/$(request.auth.uid)
+        ).data.status == 'aktif';
     }
 
     function jadwalSesiValid() {
@@ -109,6 +147,7 @@ service cloud.firestore {
         && (
           request.auth.uid == userId
           || asistenTerverifikasi()
+          || aslabTerverifikasi()
         );
 
       allow create: if sudahLogin()
@@ -119,6 +158,7 @@ service cloud.firestore {
           'nama',
           'email',
           'peran',
+          'roles',
           'createdAt'
         ])
         && request.resource.data.keys().hasOnly([
@@ -127,6 +167,7 @@ service cloud.firestore {
           'nama',
           'email',
           'peran',
+          'roles',
           'createdAt'
         ])
         && request.resource.data.uid == request.auth.uid
@@ -135,12 +176,64 @@ service cloud.firestore {
         && request.resource.data.nama is string
         && request.resource.data.email is string
         && request.resource.data.peran == 'praktikan'
+        && request.resource.data.roles is list
+        && request.resource.data.roles.size() == 1
+        && request.resource.data.roles.hasAll(['praktikan'])
+        && request.resource.data.roles.hasOnly(['praktikan'])
         && request.resource.data.createdAt is timestamp
         && getAfter(
           /databases/$(database)/documents/nim_index/$(request.resource.data.nim)
         ).data.uid == request.auth.uid;
 
-      allow list, update, delete: if false;
+      allow list: if aslabTerverifikasi()
+  && resource.data.peran == 'asisten';
+
+allow list: if aslabTerverifikasi()
+  && resource.data.roles is list
+  && 'asisten' in resource.data.roles;
+
+      match /penugasanPraktikum/{assignmentId} {
+        allow get, list: if sudahLogin()
+          && request.auth.uid == userId;
+
+        allow create, update: if aslabTerverifikasi()
+          && penggunaMemilikiPeranUntukUid(userId, 'asisten')
+          && request.resource.data.keys().hasAll([
+            'uid',
+            'kelasId',
+            'praktikumId',
+            'namaKelas',
+            'namaPraktikum',
+            'updatedAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'uid',
+            'kelasId',
+            'praktikumId',
+            'namaKelas',
+            'namaPraktikum',
+            'updatedAt'
+          ])
+          && request.resource.data.uid == userId
+          && request.resource.data.kelasId is string
+          && request.resource.data.praktikumId is string
+          && request.resource.data.namaKelas is string
+          && request.resource.data.namaPraktikum is string
+          && request.resource.data.updatedAt is string
+          && existsAfter(
+            /databases/$(database)/documents/kelas/$(request.resource.data.kelasId)/praktikum/$(request.resource.data.praktikumId)
+          )
+          && getAfter(
+            /databases/$(database)/documents/kelas/$(request.resource.data.kelasId)/praktikum/$(request.resource.data.praktikumId)
+          ).data.asistenUids is list
+          && getAfter(
+            /databases/$(database)/documents/kelas/$(request.resource.data.kelasId)/praktikum/$(request.resource.data.praktikumId)
+          ).data.asistenUids.hasAny([userId]);
+
+        allow delete: if false;
+      }
+
+      allow update, delete: if false;
     }
 
     match /deviceTokens/{tokenId} {
@@ -163,10 +256,11 @@ service cloud.firestore {
 }
 
     match /kelas/{kelasId} {
-      allow create: if asistenTerverifikasi()
+            allow create: if aslabTerverifikasi()
         && request.resource.data.keys().hasAll([
           'nama',
           'asistenUid',
+          'asistenUids',
           'status',
           'createdAt',
           'updatedAt'
@@ -175,75 +269,130 @@ service cloud.firestore {
           'nama',
           'praktikum',
           'asistenUid',
+          'asistenUids',
           'status',
           'createdAt',
           'updatedAt'
         ])
         && request.resource.data.nama is string
-        && (!request.resource.data.keys().hasAny(['praktikum']) || request.resource.data.praktikum is string)
+        && (!request.resource.data.keys().hasAny(['praktikum'])
+          || request.resource.data.praktikum is string)
         && request.resource.data.asistenUid == request.auth.uid
+        && request.resource.data.asistenUids is list
+        && request.resource.data.asistenUids.size() == 1
+        && request.resource.data.asistenUids.hasOnly([request.auth.uid])
         && request.resource.data.status == 'aktif'
         && request.resource.data.createdAt is string
         && request.resource.data.updatedAt is string;
 
-      allow get, list: if asistenTerverifikasi()
-        && resource.data.asistenUid == request.auth.uid;
+      allow get: if aslabTerverifikasi()
+        || (
+          sudahLogin()
+          && resource.data.asistenUid == request.auth.uid
+        )
+        || (
+          sudahLogin()
+          && resource.data.asistenUids is list
+          && request.auth.uid in resource.data.asistenUids
+        );
 
-      allow update: if kelasMilikAsisten(kelasId)
+      allow list: if aslabTerverifikasi()
+        || (
+          sudahLogin()
+          && resource.data.asistenUid == request.auth.uid
+        )
+        || (
+          sudahLogin()
+          && resource.data.asistenUids is list
+          && request.auth.uid in resource.data.asistenUids
+        );
+
+      allow update: if aslabTerverifikasi()
         && request.resource.data.asistenUid == resource.data.asistenUid
         && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.asistenUids is list
+        && request.resource.data.asistenUids.size() >= 1
+        && request.resource.data.asistenUids.size() <= 20
+        && request.resource.data.asistenUids.hasAll([resource.data.asistenUid])
         && request.resource.data.keys().hasOnly([
           'nama',
           'praktikum',
           'asistenUid',
+          'asistenUids',
           'status',
           'createdAt',
           'updatedAt'
         ])
         && request.resource.data.nama is string
-        && (!request.resource.data.keys().hasAny(['praktikum']) || request.resource.data.praktikum is string)
+        && (!request.resource.data.keys().hasAny(['praktikum'])
+          || request.resource.data.praktikum is string)
         && request.resource.data.status in ['aktif', 'diarsipkan']
         && request.resource.data.updatedAt is string
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'nama',
-          'praktikum',
-          'status',
-          'updatedAt'
-        ]);
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['nama', 'praktikum', 'status', 'asistenUids', 'updatedAt']);
 
-      allow delete: if kelasMilikAsisten(kelasId);
+      allow delete: if aslabTerverifikasi();
 
       match /praktikum/{praktikumId} {
-        allow get, list: if kelasMilikAsisten(kelasId)
+        allow get, list: if aslabTerverifikasi()
+          || kelasMilikAsisten(kelasId)
+          || asistenDitugaskanDiPraktikum(kelasId, praktikumId)
           || praktikanAktifDiPraktikum(kelasId, praktikumId);
-        allow create: if kelasMilikAsisten(kelasId)
+        allow create: if aslabTerverifikasi()
           && (get(/databases/$(database)/documents/kelas/$(kelasId)).data.status == 'aktif'
             || (request.resource.data.legacyMigrasiSelesai == false
               && get(/databases/$(database)/documents/kelas/$(kelasId)).data.praktikum == request.resource.data.nama))
-          && request.resource.data.keys().hasAll(['kelasId', 'nama', 'asistenUid', 'status', 'createdAt', 'updatedAt'])
-          && request.resource.data.keys().hasOnly(['kelasId', 'nama', 'asistenUid', 'status', 'createdAt', 'updatedAt', 'legacyMigrasiSelesai'])
+          && request.resource.data.keys().hasAll(['kelasId', 'nama', 'asistenUid', 'status', 'asistenUids', 'createdAt', 'updatedAt'])
+          && request.resource.data.keys().hasOnly(['kelasId', 'nama', 'asistenUid', 'status', 'asistenUids', 'createdAt', 'updatedAt', 'legacyMigrasiSelesai', 'gracePeriodMinutes', 'lateFeeAmount'])
+                    && request.resource.data.asistenUids is list
+          && request.resource.data.asistenUids.size() >= 1
+          && request.resource.data.asistenUids.size() <= 10
+          && request.resource.data.asistenUids.hasAll([
+            get(/databases/$(database)/documents/kelas/$(kelasId)).data.asistenUid
+          ])
           && request.resource.data.kelasId == kelasId
           && request.resource.data.nama is string
-          && request.resource.data.asistenUid == request.auth.uid
+          && request.resource.data.asistenUid == get(/databases/$(database)/documents/kelas/$(kelasId)).data.asistenUid
           && request.resource.data.status in ['aktif', 'diarsipkan']
           && request.resource.data.createdAt is string
-          && request.resource.data.updatedAt is string;
-        allow update: if praktikumMilikAsisten(kelasId, praktikumId)
+          && request.resource.data.updatedAt is string
+          && (!request.resource.data.keys().hasAny(['gracePeriodMinutes', 'lateFeeAmount'])
+            || (request.resource.data.gracePeriodMinutes is int
+              && request.resource.data.gracePeriodMinutes >= 0
+              && request.resource.data.gracePeriodMinutes <= 120
+              && request.resource.data.lateFeeAmount is int
+              && request.resource.data.lateFeeAmount >= 10000
+              && request.resource.data.lateFeeAmount <= 1000000));
+        allow update: if aslabTerverifikasi()
           && request.resource.data.kelasId == resource.data.kelasId
           && request.resource.data.asistenUid == resource.data.asistenUid
           && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.asistenUids is list
+          && request.resource.data.asistenUids.size() >= 1
+          && request.resource.data.asistenUids.size() <= 10
+          && request.resource.data.asistenUids.hasAll([resource.data.asistenUid])
           && request.resource.data.nama is string
           && request.resource.data.status in ['aktif', 'diarsipkan']
           && request.resource.data.updatedAt is string
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nama', 'status', 'updatedAt', 'legacyMigrasiSelesai']);
-        allow delete: if praktikumMilikAsisten(kelasId, praktikumId);
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['nama', 'status', 'asistenUids', 'updatedAt', 'legacyMigrasiSelesai', 'gracePeriodMinutes', 'lateFeeAmount'])
+          && (!request.resource.data.keys().hasAny(['gracePeriodMinutes', 'lateFeeAmount'])
+            || (request.resource.data.gracePeriodMinutes is int
+              && request.resource.data.gracePeriodMinutes >= 0
+              && request.resource.data.gracePeriodMinutes <= 120
+              && request.resource.data.lateFeeAmount is int
+              && request.resource.data.lateFeeAmount >= 10000
+              && request.resource.data.lateFeeAmount <= 1000000));
+        allow delete: if aslabTerverifikasi();
 
         match /anggota/{anggotaUid} {
-          allow get: if praktikumMilikAsisten(kelasId, praktikumId)
+          allow get: if aslabTerverifikasi()
+            || praktikumMilikAsisten(kelasId, praktikumId)
             || (sudahLogin() && request.auth.uid == anggotaUid && resource.data.uid == request.auth.uid);
-          allow list: if praktikumMilikAsisten(kelasId, praktikumId)
+          allow list: if aslabTerverifikasi()
+            || praktikumMilikAsisten(kelasId, praktikumId)
             || (sudahLogin() && resource.data.uid == request.auth.uid && resource.data.status == 'aktif');
-          allow create: if praktikumMilikAsisten(kelasId, praktikumId)
+          allow create: if aslabTerverifikasi()
             && request.resource.data.keys().hasAll(['uid', 'nama', 'nim', 'praktikumId', 'status', 'joinedAt'])
             && request.resource.data.keys().hasOnly(['uid', 'nama', 'nim', 'praktikumId', 'status', 'joinedAt'])
             && request.resource.data.uid == anggotaUid
@@ -252,10 +401,10 @@ service cloud.firestore {
             && request.resource.data.nim is string
             && request.resource.data.status in ['aktif', 'nonaktif']
             && request.resource.data.joinedAt is string
-            && get(/databases/$(database)/documents/users/$(anggotaUid)).data.peran == 'praktikan'
+            && penggunaMemilikiPeranUntukUid(anggotaUid, 'praktikan')
             && get(/databases/$(database)/documents/users/$(anggotaUid)).data.nama == request.resource.data.nama
             && get(/databases/$(database)/documents/users/$(anggotaUid)).data.nim == request.resource.data.nim;
-          allow update: if praktikumMilikAsisten(kelasId, praktikumId)
+          allow update: if aslabTerverifikasi()
             && request.resource.data.uid == resource.data.uid
             && request.resource.data.praktikumId == resource.data.praktikumId
             && request.resource.data.nama == resource.data.nama
@@ -263,7 +412,7 @@ service cloud.firestore {
             && request.resource.data.joinedAt == resource.data.joinedAt
             && request.resource.data.status in ['aktif', 'nonaktif']
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
-          allow delete: if praktikumMilikAsisten(kelasId, praktikumId);
+          allow delete: if aslabTerverifikasi();
         }
 
         match /pushTokens/{tokenId} {
@@ -277,8 +426,7 @@ service cloud.firestore {
   allow list: if praktikumMilikAsisten(kelasId, praktikumId)
     || (
       sudahLogin()
-      && resource.data.uid == request.auth.uid
-      && praktikanAktifDiPraktikum(kelasId, praktikumId)
+      && request.auth.uid == resource.data.uid
     );
 
   allow create, update: if sudahLogin()
@@ -301,12 +449,12 @@ service cloud.firestore {
     && request.resource.data.updatedAt is string;
 
   allow delete: if sudahLogin()
-    && request.auth.uid == resource.data.uid
-    && praktikanAktifDiPraktikum(kelasId, praktikumId);
+    && request.auth.uid == resource.data.uid;
 }
 
         match /sesi/{sesiId} {
-          allow get, list: if praktikumMilikAsisten(kelasId, praktikumId)
+          allow get, list: if aslabTerverifikasi()
+            || praktikumMilikAsisten(kelasId, praktikumId)
             || praktikanAktifDiPraktikum(kelasId, praktikumId);
           allow create: if praktikumMilikAsisten(kelasId, praktikumId)
             && request.resource.data.keys().hasAll(['kelasId', 'praktikumId', 'praktikum', 'pertemuan', 'kelas', 'lab', 'tanggal', 'jamMulai', 'jamSelesai', 'status', 'createdAt', 'updatedAt'])
@@ -326,7 +474,7 @@ service cloud.firestore {
                 && get(/databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)).data.status == 'aktif'
                 && request.resource.data.status in ['belum_dibuka', 'diarsipkan']
                 && request.resource.data.keys().hasAll(['ruanganId', 'reservasiId'])
-                && get(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)).data.asistenUid == request.auth.uid
+                && get(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)).data.status == 'aktif'
                 && existsAfter(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)/jadwal/$(request.resource.data.tanggal))
                 && getAfter(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)/jadwal/$(request.resource.data.tanggal)).data.reservasi[request.resource.data.reservasiId].sesiId == sesiId
                 && getAfter(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)/jadwal/$(request.resource.data.tanggal)).data.reservasi[request.resource.data.reservasiId].jamMulai == request.resource.data.jamMulai
@@ -343,8 +491,22 @@ service cloud.firestore {
             && request.resource.data.status in ['belum_dibuka', 'dibuka', 'ditutup', 'diarsipkan']
             && request.resource.data.updatedAt is string
             && (request.resource.data.status in ['diarsipkan', 'dibuka', 'ditutup'] || jadwalSesiValid())
+            && (
+              request.resource.data.status != 'dibuka'
+              || (
+                resource.data.status == 'belum_dibuka'
+                && !waktuSesiAkanDatang(
+                  resource.data.tanggal,
+                  resource.data.jamMulai
+                )
+                && waktuSesiAkanDatang(
+                  resource.data.tanggal,
+                  resource.data.jamSelesai
+                )
+              )
+            )
             && (!request.resource.data.keys().hasAny(['ruanganId'])
-              || (get(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)).data.asistenUid == request.auth.uid
+              || (get(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)).data.status == 'aktif'
                 && existsAfter(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)/jadwal/$(request.resource.data.tanggal))
                 && getAfter(/databases/$(database)/documents/laboratorium/$(request.resource.data.ruanganId)/jadwal/$(request.resource.data.tanggal)).data.reservasi[request.resource.data.reservasiId].sesiId == sesiId));
           allow delete: if praktikumMilikAsisten(kelasId, praktikumId);
@@ -385,6 +547,14 @@ service cloud.firestore {
     && get(
       /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/sesi/$(sesiId)
     ).data.status == 'dibuka'
+    && waktuSesiAkanDatang(
+      get(
+        /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/sesi/$(sesiId)
+      ).data.tanggal,
+      get(
+        /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/sesi/$(sesiId)
+      ).data.jamSelesai
+    )
     && request.resource.data.tokenQr is string
 && get(
   /databases/$(database)/documents/kelas/$(kelasId)/praktikum/$(praktikumId)/sesi/$(sesiId)/kodePresensi/aktif
@@ -481,21 +651,23 @@ service cloud.firestore {
       }
 
       match /anggota/{anggotaUid} {
-        allow get: if kelasMilikAsisten(kelasId)
+        allow get: if aslabTerverifikasi()
+          || kelasMilikAsisten(kelasId)
           || (
             sudahLogin()
             && request.auth.uid == anggotaUid
             && resource.data.uid == request.auth.uid
           );
 
-        allow list: if kelasMilikAsisten(kelasId)
+        allow list: if aslabTerverifikasi()
+          || kelasMilikAsisten(kelasId)
           || (
             sudahLogin()
             && resource.data.uid == request.auth.uid
             && resource.data.status == 'aktif'
           );
 
-        allow create: if kelasMilikAsisten(kelasId)
+        allow create: if aslabTerverifikasi()
           && request.resource.data.keys().hasAll([
             'uid',
             'nama',
@@ -515,9 +687,7 @@ service cloud.firestore {
           && request.resource.data.nim is string
           && request.resource.data.status == 'aktif'
           && request.resource.data.joinedAt is string
-          && get(
-            /databases/$(database)/documents/users/$(anggotaUid)
-          ).data.peran == 'praktikan'
+          && penggunaMemilikiPeranUntukUid(anggotaUid, 'praktikan')
           && get(
             /databases/$(database)/documents/users/$(anggotaUid)
           ).data.nama == request.resource.data.nama
@@ -525,7 +695,7 @@ service cloud.firestore {
             /databases/$(database)/documents/users/$(anggotaUid)
           ).data.nim == request.resource.data.nim;
 
-        allow update: if kelasMilikAsisten(kelasId)
+        allow update: if aslabTerverifikasi()
           && request.resource.data.uid == resource.data.uid
           && request.resource.data.nama == resource.data.nama
           && request.resource.data.nim == resource.data.nim
@@ -538,7 +708,8 @@ service cloud.firestore {
       }
 
       match /sesi/{sesiId} {
-        allow get, list: if kelasMilikAsisten(kelasId)
+        allow get, list: if aslabTerverifikasi()
+          || kelasMilikAsisten(kelasId)
           || praktikanAktifDiKelas(kelasId);
 
         allow create: if kelasMilikAsisten(kelasId)
@@ -842,6 +1013,14 @@ service cloud.firestore {
       }
     }
 
+    match /{path=**}/pushTokens/{tokenId} {
+  allow list: if sudahLogin()
+    && resource.data.uid == request.auth.uid;
+
+  allow delete: if sudahLogin()
+    && resource.data.uid == request.auth.uid;
+}
+
     match /{path=**}/anggota/{anggotaUid} {
       allow list: if sudahLogin()
         && resource.data.uid == request.auth.uid
@@ -849,25 +1028,21 @@ service cloud.firestore {
     }
 
     match /laboratorium/{laboratoriumId} {
-  allow get: if asistenTerverifikasi()
-  || (
-    sudahLogin()
-    && get(
-      /databases/$(database)/documents/users/$(request.auth.uid)
-    ).data.peran == 'praktikan'
-    && resource.data.status == 'aktif'
-  );
+        allow get: if aslabTerverifikasi()
+        || asistenTerverifikasi()
+        || (
+          penggunaMemilikiPeran('praktikan')
+          && resource.data.status == 'aktif'
+        );
 
-allow list: if asistenTerverifikasi()
-  || (
-    sudahLogin()
-    && get(
-      /databases/$(database)/documents/users/$(request.auth.uid)
-    ).data.peran == 'praktikan'
-    && resource.data.status == 'aktif'
-  );
+      allow list: if aslabTerverifikasi()
+        || asistenTerverifikasi()
+        || (
+          penggunaMemilikiPeran('praktikan')
+          && resource.data.status == 'aktif'
+        );
 
-  allow create: if asistenTerverifikasi()
+  allow create: if aslabTerverifikasi()
     && request.resource.data.keys().hasAll([
       'nama',
       'asistenUid',
@@ -893,8 +1068,7 @@ allow list: if asistenTerverifikasi()
     && request.resource.data.updatedAt is string
     && lokasiLaboratoriumValid(request.resource.data);
 
-  allow update: if asistenTerverifikasi()
-    && resource.data.asistenUid == request.auth.uid
+  allow update: if aslabTerverifikasi()
     && request.resource.data.asistenUid == resource.data.asistenUid
     && request.resource.data.createdAt == resource.data.createdAt
     && request.resource.data.keys().hasOnly([
@@ -912,27 +1086,17 @@ allow list: if asistenTerverifikasi()
     && request.resource.data.updatedAt is string
     && lokasiLaboratoriumValid(request.resource.data);
 
-  allow delete: if asistenTerverifikasi()
-    && resource.data.asistenUid == request.auth.uid;
+  allow delete: if aslabTerverifikasi();
 
   match /jadwal/{tanggal} {
-    allow get, list: if asistenTerverifikasi()
-      && get(
-        /databases/$(database)/documents/laboratorium/$(laboratoriumId)
-      ).data.asistenUid == request.auth.uid;
+    allow get, list: if aslabTerverifikasi() || asistenTerverifikasi();
 
-    allow create, update: if asistenTerverifikasi()
-      && get(
-        /databases/$(database)/documents/laboratorium/$(laboratoriumId)
-      ).data.asistenUid == request.auth.uid
+    allow create, update: if (aslabTerverifikasi() || asistenTerverifikasi())
       && request.resource.data.tanggal == tanggal
       && request.resource.data.reservasi is map
       && request.resource.data.reservasi.size() <= 500;
 
-    allow delete: if asistenTerverifikasi()
-      && get(
-        /databases/$(database)/documents/laboratorium/$(laboratoriumId)
-      ).data.asistenUid == request.auth.uid;
+    allow delete: if aslabTerverifikasi();
   }
 }
 
@@ -942,6 +1106,7 @@ allow list: if asistenTerverifikasi()
           resource == null
           || resource.data.uid == request.auth.uid
           || asistenTerverifikasi()
+          || aslabTerverifikasi()
         );
 
       allow list: if false;
@@ -955,6 +1120,32 @@ allow list: if asistenTerverifikasi()
         ).data.nim == nim;
 
       allow update, delete: if false;
+    }
+
+    match /denda/{tagihanId} {
+      allow get, list: if sudahLogin()
+        && resource.data.uid == request.auth.uid;
+      allow create, update, delete: if false;
+
+      match /transaksi/{transaksiId} {
+        allow get, list: if sudahLogin()
+          && get(/databases/$(database)/documents/denda/$(tagihanId)).data.uid == request.auth.uid;
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /duitkuOrders/{orderId} {
+      allow read, write: if false;
+    }
+
+    match /statistikDenda/{statistikId} {
+      allow get: if statistikId == 'aslab' && aslabTerverifikasi();
+      allow list, write: if false;
+
+      match /riwayat/{riwayatId} {
+        allow get, list: if statistikId == 'aslab' && aslabTerverifikasi();
+        allow create, update, delete: if false;
+      }
     }
 
     match /{document=**} {

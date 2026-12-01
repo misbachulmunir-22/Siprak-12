@@ -71,18 +71,23 @@ export default function HomeScreen() {
     mode === "daftar"
       ? Boolean(
           nama.trim() &&
-            nim.trim() &&
-            emailValid &&
-            password.length >= 8 &&
-            !isSubmitting,
+          nim.trim() &&
+          emailValid &&
+          password.length >= 8 &&
+          !isSubmitting,
         )
       : !isSubmitting;
 
   useEffect(() => {
     if (authReady && currentUser) {
-      router.replace(
-        currentUser.peran === "asisten" ? "/asisten" : "/praktikan",
-      );
+      const tujuan =
+        currentUser.peran === "praktikan"
+          ? "/praktikan"
+          : currentUser.peran === "aslab"
+            ? "/aslab"
+            : "/asisten";
+
+      router.replace(tujuan);
     }
   }, [authReady, currentUser, router]);
 
@@ -228,7 +233,6 @@ export default function HomeScreen() {
                 editable={!isSubmitting}
                 style={styles.input}
               />
-
             </>
           ) : null}
 
@@ -279,7 +283,11 @@ export default function HomeScreen() {
             />
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={passwordVisible ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+              accessibilityLabel={
+                passwordVisible
+                  ? "Sembunyikan kata sandi"
+                  : "Tampilkan kata sandi"
+              }
               accessibilityState={{ selected: passwordVisible }}
               disabled={isSubmitting}
               hitSlop={8}
@@ -317,14 +325,20 @@ export default function HomeScreen() {
                 !canSubmit && styles.primaryButtonTextDisabled,
               ]}
             >
-              {isSubmitting ? "Memproses..." : mode === "masuk" ? "Masuk" : "Daftar akun"}
+              {isSubmitting
+                ? "Memproses..."
+                : mode === "masuk"
+                  ? "Masuk"
+                  : "Daftar akun"}
             </Text>
           </Pressable>
 
           <View style={styles.switchRow}>
             {mode === "masuk" ? (
               <>
-                <Text style={styles.switchText}>Belum punya akun praktikan?</Text>
+                <Text style={styles.switchText}>
+                  Belum punya akun praktikan?
+                </Text>
                 <Pressable
                   accessibilityRole="button"
                   disabled={isSubmitting}
@@ -373,16 +387,50 @@ const styles = StyleSheet.create({
     maxWidth: 520,
     alignSelf: "center",
   },
-  loading: { alignItems: "flex-start", flex: 1, justifyContent: "center", paddingHorizontal: 24 },
+  loading: {
+    alignItems: "flex-start",
+    flex: 1,
+    justifyContent: "center",
+    paddingHorizontal: 24,
+  },
   loadingText: { color: "#52627B", fontSize: 14, marginTop: 16 },
   brandSection: { marginBottom: 34 },
   registerHeader: { marginBottom: 28 },
-  registerTitleRow: { alignItems: "center", flexDirection: "row", marginLeft: -8 },
-  backButton: { alignItems: "center", height: 44, justifyContent: "center", width: 44 },
-  backButtonText: { color: "#173F7A", fontSize: 36, lineHeight: 40, marginTop: -4 },
-  registerTitle: { color: "#172B4D", fontSize: 24, fontWeight: "700", marginTop: 4 },
-  registerSubtitle: { color: "#52627B", fontSize: 16, lineHeight: 23, marginTop: 18 },
-  brand: { color: "#173F7A", fontSize: 34, fontWeight: "800", letterSpacing: -0.8 },
+  registerTitleRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    marginLeft: -8,
+  },
+  backButton: {
+    alignItems: "center",
+    height: 44,
+    justifyContent: "center",
+    width: 44,
+  },
+  backButtonText: {
+    color: "#173F7A",
+    fontSize: 36,
+    lineHeight: 40,
+    marginTop: -4,
+  },
+  registerTitle: {
+    color: "#172B4D",
+    fontSize: 24,
+    fontWeight: "700",
+    marginTop: 4,
+  },
+  registerSubtitle: {
+    color: "#52627B",
+    fontSize: 16,
+    lineHeight: 23,
+    marginTop: 18,
+  },
+  brand: {
+    color: "#173F7A",
+    fontSize: 34,
+    fontWeight: "800",
+    letterSpacing: -0.8,
+  },
   eyebrowPill: {
     alignSelf: "flex-start",
     backgroundColor: "#E9EFFA",
@@ -392,9 +440,21 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   eyebrowText: { color: "#173F7A", fontSize: 13, fontWeight: "700" },
-  title: { color: "#172B4D", fontSize: 30, fontWeight: "800", lineHeight: 38, marginTop: 32 },
+  title: {
+    color: "#172B4D",
+    fontSize: 30,
+    fontWeight: "800",
+    lineHeight: 38,
+    marginTop: 32,
+  },
   subtitle: { color: "#52627B", fontSize: 16, lineHeight: 23, marginTop: 12 },
-  label: { color: "#173F7A", fontSize: 14, fontWeight: "600", marginBottom: 8, marginTop: 22 },
+  label: {
+    color: "#173F7A",
+    fontSize: 14,
+    fontWeight: "600",
+    marginBottom: 8,
+    marginTop: 22,
+  },
   input: {
     backgroundColor: "#FFFFFF",
     borderColor: "#D8E1EE",
@@ -417,27 +477,100 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     minHeight: 52,
   },
-  passwordInput: { color: "#172B4D", flex: 1, fontSize: 16, minHeight: 50, paddingHorizontal: 14, paddingVertical: 10 },
-  passwordToggle: { alignItems: "center", height: 48, justifyContent: "center", marginRight: 6, width: 48 },
-  eyeIcon: { alignItems: "center", borderColor: "#52627B", borderRadius: 12, borderWidth: 2, height: 16, justifyContent: "center", width: 23 },
-  eyePupil: { backgroundColor: "#52627B", borderRadius: 4, height: 7, width: 7 },
-  passwordHint: { color: "#52627B", fontSize: 13, lineHeight: 19, marginTop: 8 },
-  infoBox: { backgroundColor: "#E9EFFA", borderRadius: 12, marginTop: 16, padding: 14 },
+  passwordInput: {
+    color: "#172B4D",
+    flex: 1,
+    fontSize: 16,
+    minHeight: 50,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  passwordToggle: {
+    alignItems: "center",
+    height: 48,
+    justifyContent: "center",
+    marginRight: 6,
+    width: 48,
+  },
+  eyeIcon: {
+    alignItems: "center",
+    borderColor: "#52627B",
+    borderRadius: 12,
+    borderWidth: 2,
+    height: 16,
+    justifyContent: "center",
+    width: 23,
+  },
+  eyePupil: {
+    backgroundColor: "#52627B",
+    borderRadius: 4,
+    height: 7,
+    width: 7,
+  },
+  passwordHint: {
+    color: "#52627B",
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 8,
+  },
+  infoBox: {
+    backgroundColor: "#E9EFFA",
+    borderRadius: 12,
+    marginTop: 16,
+    padding: 14,
+  },
   infoTitle: { color: "#173F7A", fontSize: 13, fontWeight: "700" },
   infoText: { color: "#52627B", fontSize: 13, lineHeight: 19, marginTop: 5 },
-  errorBox: { backgroundColor: "#FCEBEC", borderRadius: 12, marginTop: 16, padding: 12 },
+  errorBox: {
+    backgroundColor: "#FCEBEC",
+    borderRadius: 12,
+    marginTop: 16,
+    padding: 12,
+  },
   errorText: { color: "#B42332", fontSize: 14, lineHeight: 20 },
-  warningBox: { backgroundColor: "#FFF3E2", borderRadius: 12, marginBottom: 12, padding: 13 },
+  warningBox: {
+    backgroundColor: "#FFF3E2",
+    borderRadius: 12,
+    marginBottom: 12,
+    padding: 13,
+  },
   warningText: { color: "#8A4B08", fontSize: 14, lineHeight: 20 },
-  warningButton: { alignSelf: "flex-start", marginTop: 8, minHeight: 44, justifyContent: "center", paddingRight: 8 },
+  warningButton: {
+    alignSelf: "flex-start",
+    marginTop: 8,
+    minHeight: 44,
+    justifyContent: "center",
+    paddingRight: 8,
+  },
   warningButtonText: { color: "#173F7A", fontSize: 14, fontWeight: "700" },
-  primaryButton: { alignItems: "center", backgroundColor: "#173F7A", borderRadius: 12, justifyContent: "center", marginTop: 38, minHeight: 52 },
+  primaryButton: {
+    alignItems: "center",
+    backgroundColor: "#173F7A",
+    borderRadius: 12,
+    justifyContent: "center",
+    marginTop: 38,
+    minHeight: 52,
+  },
   primaryButtonDisabled: { backgroundColor: "#E1E8F2" },
   buttonPressed: { opacity: 0.78 },
   primaryButtonText: { color: "#FFFFFF", fontSize: 16, fontWeight: "700" },
   primaryButtonTextDisabled: { color: "#52627B" },
-  switchRow: { alignItems: "center", flexDirection: "column", gap: 8, justifyContent: "center", marginTop: 28 },
+  switchRow: {
+    alignItems: "center",
+    flexDirection: "column",
+    gap: 8,
+    justifyContent: "center",
+    marginTop: 28,
+  },
   switchText: { color: "#52627B", fontSize: 15, textAlign: "center" },
-  switchLink: { color: "#173F7A", fontSize: 16, fontWeight: "700", minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, textAlign: "center" },
+  switchLink: {
+    color: "#173F7A",
+    fontSize: 16,
+    fontWeight: "700",
+    minHeight: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    textAlign: "center",
+  },
   switchLinkInline: { color: "#173F7A", fontSize: 15, fontWeight: "700" },
 });
