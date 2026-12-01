@@ -373,9 +373,9 @@ export default function SesiFormScreen() {
             <SymbolView name={{ android: "expand_more", ios: "chevron.down", web: "expand_more" }} size={24} tintColor="#52627B" />
           </Pressable>
           {!loading && !activeRooms.length ? (
-            <Pressable onPress={() => router.push("/asisten/laboratorium")}>
-              <Text style={styles.fieldError}>Belum ada ruangan aktif. Kelola ruangan terlebih dahulu.</Text>
-            </Pressable>
+            <Text style={styles.fieldError}>
+              Belum ada ruangan aktif. Minta Aslab menambahkan ruangan terlebih dahulu.
+            </Text>
           ) : null}
 
           <Text style={styles.fieldLabel}>Tanggal sesi</Text>
