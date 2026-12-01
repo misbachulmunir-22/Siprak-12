@@ -6,14 +6,20 @@ import {
   doc,
   getDocs,
   getFirestore,
-  query,
   updateDoc,
-  where,
+  writeBatch,
 } from "@react-native-firebase/firestore";
 
 import type { Laboratorium, StatusLaboratorium } from "@/types/siprak";
 
 const db = getFirestore();
+
+export type InputLaboratoriumMassal = {
+  nama: string;
+  latitude: number;
+  longitude: number;
+  radiusPresensiMeter: number;
+};
 
 function uidAsisten(): string {
   const uid = getAuth().currentUser?.uid;
@@ -22,10 +28,9 @@ function uidAsisten(): string {
 }
 
 export async function ambilLaboratorium(): Promise<Laboratorium[]> {
-  const uid = uidAsisten();
-  const hasil = await getDocs(
-    query(collection(db, "laboratorium"), where("asistenUid", "==", uid)),
-  );
+  uidAsisten();
+  // Aslab mengelola katalog ruangan bersama; Asprak hanya membacanya untuk sesi.
+  const hasil = await getDocs(collection(db, "laboratorium"));
 
   return hasil.docs
     .map((snapshot) => {
@@ -82,6 +87,51 @@ export async function buatLaboratorium(
   };
   const ref = await addDoc(collection(db, "laboratorium"), data);
   return { id: ref.id, ...data };
+}
+
+export async function buatLaboratoriumMassal(
+  input: InputLaboratoriumMassal[],
+): Promise<void> {
+  const asistenUid = uidAsisten();
+  if (input.length === 0) throw new Error("Tambahkan minimal satu ruangan.");
+  if (input.length > 450) {
+    throw new Error("Maksimal 450 ruangan dapat disimpan dalam satu impor.");
+  }
+
+  const names = input.map((item) => item.nama.trim().toLocaleLowerCase());
+  if (names.some((nama) => !nama)) throw new Error("Nama setiap ruangan wajib diisi.");
+  if (new Set(names).size !== names.length) {
+    throw new Error("Nama ruangan pada daftar impor tidak boleh duplikat.");
+  }
+
+  for (const room of input) {
+    if (!Number.isFinite(room.latitude) || room.latitude < -90 || room.latitude > 90) {
+      throw new Error(`Latitude ruangan ${room.nama} harus antara -90 dan 90.`);
+    }
+    if (!Number.isFinite(room.longitude) || room.longitude < -180 || room.longitude > 180) {
+      throw new Error(`Longitude ruangan ${room.nama} harus antara -180 dan 180.`);
+    }
+    if (!Number.isFinite(room.radiusPresensiMeter) || room.radiusPresensiMeter < 1 || room.radiusPresensiMeter > 5000) {
+      throw new Error(`Radius ruangan ${room.nama} harus antara 1 dan 5000 meter.`);
+    }
+  }
+
+  const batch = writeBatch(db);
+  const timestamp = new Date().toISOString();
+  for (const room of input) {
+    const reference = doc(collection(db, "laboratorium"));
+    batch.set(reference, {
+      nama: room.nama.trim(),
+      asistenUid,
+      status: "aktif",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      latitude: room.latitude,
+      longitude: room.longitude,
+      radiusPresensiMeter: room.radiusPresensiMeter,
+    });
+  }
+  await batch.commit();
 }
 
 export async function ubahLaboratorium(

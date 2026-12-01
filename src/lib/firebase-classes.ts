@@ -22,7 +22,10 @@ function ambilUidAsisten(): string {
   return uid;
 }
 
-function bacaKelas(id: string, data: Record<string, unknown>): KelasPraktikum | null {
+function bacaKelas(
+  id: string,
+  data: Record<string, unknown>,
+): KelasPraktikum | null {
   if (
     typeof data.nama !== "string" ||
     typeof data.asistenUid !== "string" ||
@@ -33,14 +36,29 @@ function bacaKelas(id: string, data: Record<string, unknown>): KelasPraktikum | 
     return null;
   }
 
+  const daftarAsisten = Array.isArray(data.asistenUids)
+    ? [
+        ...new Set(
+          data.asistenUids.filter(
+            (uid): uid is string => typeof uid === "string",
+          ),
+        ),
+      ]
+    : [];
+
   return {
     id,
     nama: data.nama,
     asistenUid: data.asistenUid,
+    asistenUids: daftarAsisten.includes(data.asistenUid)
+      ? daftarAsisten
+      : [data.asistenUid, ...daftarAsisten],
     status: data.status,
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
-    ...(typeof data.praktikum === "string" ? { praktikum: data.praktikum } : {}),
+    ...(typeof data.praktikum === "string"
+      ? { praktikum: data.praktikum }
+      : {}),
   };
 }
 
@@ -50,9 +68,10 @@ export async function buatKelas(input: { nama: string }): Promise<KelasPraktikum
 
   const asistenUid = ambilUidAsisten();
   const waktu = new Date().toISOString();
-  const data = {
+    const data = {
     nama,
     asistenUid,
+    asistenUids: [asistenUid],
     status: "aktif" as const,
     createdAt: waktu,
     updatedAt: waktu,
@@ -63,9 +82,43 @@ export async function buatKelas(input: { nama: string }): Promise<KelasPraktikum
 
 export async function ambilKelasAsisten(): Promise<KelasPraktikum[]> {
   const uid = ambilUidAsisten();
-  const hasil = await getDocs(
-    query(collection(db, "kelas"), where("asistenUid", "==", uid)),
+
+  const [kelasPemilik, penugasan] = await Promise.all([
+    getDocs(query(collection(db, "kelas"), where("asistenUid", "==", uid))),
+    getDocs(collection(db, "users", uid, "penugasanPraktikum")),
+  ]);
+
+  const kelasIdsDitugaskan = [
+    ...new Set(
+      penugasan.docs.flatMap((snapshot) =>
+        typeof snapshot.data().kelasId === "string"
+          ? [snapshot.data().kelasId]
+          : [],
+      ),
+    ),
+  ].filter((kelasId) => !kelasPemilik.docs.some((snapshot) => snapshot.id === kelasId));
+
+  const kelasDitugaskan = await Promise.all(
+    kelasIdsDitugaskan.map((kelasId) => getDoc(doc(db, "kelas", kelasId))),
   );
+
+  const kelasUnik = new Map<string, KelasPraktikum>();
+
+  for (const snapshot of [...kelasPemilik.docs, ...kelasDitugaskan]) {
+    if (!snapshot.exists()) continue;
+    const kelas = bacaKelas(snapshot.id, snapshot.data());
+    if (kelas) kelasUnik.set(kelas.id, kelas);
+  }
+
+  return [...kelasUnik.values()].sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt),
+  );
+}
+
+export async function ambilSemuaKelasAslab(): Promise<KelasPraktikum[]> {
+  ambilUidAsisten();
+
+  const hasil = await getDocs(collection(db, "kelas"));
 
   return hasil.docs
     .map((snapshot) => bacaKelas(snapshot.id, snapshot.data()))
@@ -79,11 +132,8 @@ export async function ubahKelas(
 ): Promise<void> {
   const nama = input.nama.trim();
   if (!nama) throw new Error("Nama kelas wajib diisi.");
-  const uid = ambilUidAsisten();
-
   await updateDoc(doc(db, "kelas", kelasId), {
     nama,
-    asistenUid: uid,
     updatedAt: new Date().toISOString(),
   });
 }
