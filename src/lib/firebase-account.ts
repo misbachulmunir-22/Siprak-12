@@ -24,6 +24,7 @@ export type ProfilAkun = {
   nim: string;
   email: string;
   peran: Peran;
+  roles: Peran[];
 };
 
 export async function daftarAkun(input: {
@@ -48,6 +49,7 @@ export async function daftarAkun(input: {
     nim,
     email,
     peran: "praktikan",
+    roles: ["praktikan"],
   };
 
   const referensiNim = doc(db, "nim_index", nim);
@@ -124,10 +126,21 @@ export async function ambilProfil(uid: string): Promise<ProfilAkun> {
     typeof data.nama !== "string" ||
     typeof data.nim !== "string" ||
     typeof data.email !== "string" ||
-    (data.peran !== "praktikan" && data.peran !== "asisten")
+    (data.peran !== "praktikan" &&
+      data.peran !== "asisten" &&
+      data.peran !== "aslab")
   ) {
     throw new Error("Data profil akun tidak lengkap atau tidak valid.");
   }
+
+  const rolesDariProfil = Array.isArray(data.roles)
+  ? data.roles.filter(
+      (role): role is Peran =>
+        role === "praktikan" || role === "asisten" || role === "aslab",
+    )
+  : [];
+
+const roles = [...new Set<Peran>([data.peran, ...rolesDariProfil])];
 
   return {
     uid,
@@ -135,6 +148,7 @@ export async function ambilProfil(uid: string): Promise<ProfilAkun> {
     nim: data.nim,
     email: data.email,
     peran: data.peran,
+    roles,
   };
 }
 

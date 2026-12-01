@@ -13,6 +13,7 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  onSnapshot,
   runTransaction,
   updateDoc,
 } from "@react-native-firebase/firestore";
@@ -259,6 +260,15 @@ function buatReferensiAnggota(sesi: Sesi, praktikanUid: string) {
   );
 }
 
+function asistenBerwenangDiPraktikum(
+  uid: string,
+  kelas: Record<string, unknown>,
+  praktikum: Record<string, unknown>,
+) {
+  if (kelas.asistenUid === uid || praktikum.asistenUid === uid) return true;
+  return Array.isArray(praktikum.asistenUids) && praktikum.asistenUids.includes(uid);
+}
+
 export async function ajukanIzin(
   sesi: Sesi,
   praktikan: Pengguna,
@@ -424,22 +434,24 @@ export async function klasifikasikanUlangIzin(
   }
 
   const kelasRef = doc(db, "kelas", sesi.kelasId);
+  const praktikumRef = doc(db, "kelas", sesi.kelasId, "praktikum", sesi.praktikumId);
   const izinRef = buatReferensiIzin(sesi, pengajuan.praktikanId);
 
-  // Pastikan akun yang meminta klasifikasi ulang adalah pemilik kelas.
+  // Pastikan akun masih menjadi pemilik kelas atau Asprak yang ditugaskan.
   await runTransaction(db, async (transaksi) => {
-    const [kelasSnapshot, izinSnapshot] = await Promise.all([
+    const [kelasSnapshot, praktikumSnapshot, izinSnapshot] = await Promise.all([
       transaksi.get(kelasRef),
+      transaksi.get(praktikumRef),
       transaksi.get(izinRef),
     ]);
 
-    if (!kelasSnapshot.exists() || !izinSnapshot.exists()) {
+    if (!kelasSnapshot.exists() || !praktikumSnapshot.exists() || !izinSnapshot.exists()) {
       throw new Error("Kelas atau pengajuan izin tidak ditemukan.");
     }
 
-    if (kelasSnapshot.data().asistenUid !== uid) {
+    if (!asistenBerwenangDiPraktikum(uid, kelasSnapshot.data(), praktikumSnapshot.data())) {
       throw new Error(
-        "Hanya asisten pemilik kelas yang dapat mengklasifikasi ulang.",
+        "Kamu bukan Asprak yang ditugaskan pada praktikum sesi ini.",
       );
     }
 
@@ -478,21 +490,22 @@ export async function klasifikasikanUlangIzin(
 
   const updatedAt = new Date().toISOString();
   await runTransaction(db, async (transaksi) => {
-    const [kelasSnapshot, izinSnapshot] = await Promise.all([
+    const [kelasSnapshot, praktikumSnapshot, izinSnapshot] = await Promise.all([
       transaksi.get(kelasRef),
+      transaksi.get(praktikumRef),
       transaksi.get(izinRef),
     ]);
 
-    if (!kelasSnapshot.exists() || !izinSnapshot.exists()) {
+    if (!kelasSnapshot.exists() || !praktikumSnapshot.exists() || !izinSnapshot.exists()) {
       throw new Error("Kelas atau pengajuan izin tidak ditemukan.");
     }
 
     if (
-      kelasSnapshot.data().asistenUid !== uid ||
+      !asistenBerwenangDiPraktikum(uid, kelasSnapshot.data(), praktikumSnapshot.data()) ||
       izinSnapshot.data().status !== "menunggu"
     ) {
       throw new Error(
-        "Pengajuan sudah diputuskan atau akses asisten sudah berubah.",
+        "Pengajuan sudah diputuskan atau kamu tidak lagi ditugaskan pada praktikum ini.",
       );
     }
 
@@ -555,6 +568,39 @@ export async function ambilIzinPraktikan(
   return hasilPerSesi.filter(
     (pengajuan): pengajuan is PengajuanIzin => pengajuan !== null,
   );
+}
+
+/** Keep each practitioner's leave decisions and AI result synchronized live. */
+export function dengarkanIzinPraktikan(
+  daftarSesi: Pick<Sesi, "kelasId" | "praktikumId" | "id" | "legacy">[],
+  onChange: (requests: PengajuanIzin[]) => void,
+  onError: (error: Error) => void,
+) {
+  const uid = getAuth().currentUser?.uid;
+  if (!uid) throw new Error("Silakan masuk terlebih dahulu.");
+
+  const requests = new Map<string, PengajuanIzin>();
+  const stopListeners = daftarSesi.map((sesi) => {
+    const reference = sesi.legacy
+      ? doc(db, "kelas", sesi.kelasId, "sesi", sesi.id, "izin", uid)
+      : doc(db, "kelas", sesi.kelasId, "praktikum", sesi.praktikumId, "sesi", sesi.id, "izin", uid);
+    const key = `${sesi.kelasId}/${sesi.praktikumId}/${sesi.id}`;
+    return onSnapshot(reference, (snapshot) => {
+      if (!snapshot.exists()) {
+        requests.delete(key);
+      } else {
+        const request = ubahDokumenKePengajuan(snapshot.id, snapshot.data());
+        if (request && request.praktikanId === uid && request.sesiId === sesi.id) {
+          requests.set(key, request);
+        } else {
+          requests.delete(key);
+        }
+      }
+      onChange([...requests.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+    }, onError);
+  });
+
+  return () => stopListeners.forEach((stop) => stop());
 }
 
 export async function ambilIzinAsisten(
@@ -626,21 +672,23 @@ export async function putuskanIzin(
   }
 
   const kelasRef = doc(db, "kelas", sesi.kelasId);
+  const praktikumRef = doc(db, "kelas", sesi.kelasId, "praktikum", sesi.praktikumId);
   const izinRef = buatReferensiIzin(sesi, pengajuan.praktikanId);
   const updatedAt = new Date().toISOString();
 
   await runTransaction(db, async (transaksi) => {
-    const [kelasSnapshot, izinSnapshot] = await Promise.all([
+    const [kelasSnapshot, praktikumSnapshot, izinSnapshot] = await Promise.all([
       transaksi.get(kelasRef),
+      transaksi.get(praktikumRef),
       transaksi.get(izinRef),
     ]);
 
-    if (!kelasSnapshot.exists() || !izinSnapshot.exists()) {
+    if (!kelasSnapshot.exists() || !praktikumSnapshot.exists() || !izinSnapshot.exists()) {
       throw new Error("Kelas atau pengajuan izin tidak ditemukan.");
     }
 
-    if (kelasSnapshot.data().asistenUid !== uid) {
-      throw new Error("Kamu bukan asisten pemilik kelas ini.");
+    if (!asistenBerwenangDiPraktikum(uid, kelasSnapshot.data(), praktikumSnapshot.data())) {
+      throw new Error("Kamu bukan Asprak yang ditugaskan pada praktikum sesi ini.");
     }
 
     if (izinSnapshot.data().status !== "menunggu") {
