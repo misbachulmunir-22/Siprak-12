@@ -18,6 +18,7 @@ import {
   getDoc,
   getDocs,
   getFirestore,
+  onSnapshot,
   query,
   runTransaction,
   setDoc,
@@ -226,12 +227,19 @@ export async function buatSesiKelas(
   const kelas = kelasSnap.data();
   const course = courseSnap.data();
   const room = roomSnap.data();
-  if (kelas.asistenUid !== asistenUid || course.asistenUid !== asistenUid)
-    throw new Error("Kamu tidak memiliki akses ke praktikum ini.");
+  const pemilikKelas = kelas.asistenUid === asistenUid;
+const ditugaskanKePraktikum =
+  course.asistenUid === asistenUid ||
+  (Array.isArray(course.asistenUids) &&
+    course.asistenUids.includes(asistenUid));
+
+if (!pemilikKelas && !ditugaskanKePraktikum) {
+  throw new Error("Kamu tidak memiliki akses ke praktikum ini.");
+}
   if (kelas.status !== "aktif" || course.status !== "aktif")
     throw new Error("Sesi hanya bisa dibuat pada kelas dan praktikum aktif.");
-  if (room.asistenUid !== asistenUid || room.status !== "aktif")
-    throw new Error("Pilih ruangan aktif yang kamu kelola.");
+  if (room.status !== "aktif")
+    throw new Error("Pilih ruangan yang masih aktif.");
   const ref = doc(
     collection(db, "kelas", kelasId, "praktikum", praktikumId, "sesi"),
   );
@@ -310,18 +318,30 @@ export async function ubahSesiKelas(
   const oldReservation = sesi.ruanganId
     ? reservationRef(sesi.ruanganId, sesi.tanggal)
     : null;
-  const [roomSnap, classSnap] = await Promise.all([
-    getDoc(targetRoom),
-    getDoc(doc(db, "kelas", sesi.kelasId)),
-  ]);
+  const [roomSnap, classSnap, courseSnap] = await Promise.all([
+  getDoc(targetRoom),
+  getDoc(doc(db, "kelas", sesi.kelasId)),
+  getDoc(doc(db, "kelas", sesi.kelasId, "praktikum", sesi.praktikumId)),
+]);
   if (
     !roomSnap.exists() ||
-    roomSnap.data().asistenUid !== asistenUid ||
     roomSnap.data().status !== "aktif"
   )
-    throw new Error("Pilih ruangan aktif yang kamu kelola.");
-  if (!classSnap.exists() || classSnap.data().asistenUid !== asistenUid)
-    throw new Error("Kamu tidak memiliki akses untuk mengubah sesi ini.");
+    throw new Error("Pilih ruangan yang masih aktif.");
+  if (!classSnap.exists() || !courseSnap.exists()) {
+  throw new Error("Kelas atau praktikum sesi tidak ditemukan.");
+}
+
+const pemilikKelas = classSnap.data().asistenUid === asistenUid;
+const dataPraktikum = courseSnap.data();
+const ditugaskanKePraktikum =
+  dataPraktikum.asistenUid === asistenUid ||
+  (Array.isArray(dataPraktikum.asistenUids) &&
+    dataPraktikum.asistenUids.includes(asistenUid));
+
+if (!pemilikKelas && !ditugaskanKePraktikum) {
+  throw new Error("Kamu tidak memiliki akses untuk mengubah sesi ini.");
+}
   const jadwalBerubah =
     sesi.pertemuan !== input.pertemuan ||
     sesi.tanggal !== input.tanggal ||
@@ -512,6 +532,16 @@ async function ubahStatusSesi(
   });
 }
 export async function bukaSesiKelas(sesi: Sesi): Promise<void> {
+  if (waktuMulaiMasihAkanDatang(sesi.tanggal, sesi.jamMulai)) {
+    throw new Error(`Sesi baru dapat dibuka mulai pukul ${sesi.jamMulai} WIB.`);
+  }
+
+  if (!waktuSelesaiMasihAkanDatang(sesi.tanggal, sesi.jamSelesai)) {
+    throw new Error(
+      "Sesi sudah melewati waktu selesai dan tidak dapat dibuka.",
+    );
+  }
+
   await ubahStatusSesi(sesi, "belum_dibuka", "dibuka", {
     dibukaPada: new Date().toISOString(),
   });
@@ -611,6 +641,79 @@ export async function ambilSesiPraktikan(): Promise<Sesi[]> {
     .sort((a, b) =>
       `${a.tanggal}T${a.jamMulai}`.localeCompare(`${b.tanggal}T${b.jamMulai}`),
     );
+}
+
+/** Listen to the current practitioner's active practicum sessions in real time. */
+export function dengarkanSesiPraktikan(
+  onChange: (sessions: Sesi[]) => void,
+  onError: (error: Error) => void,
+) {
+  const userId = uid();
+  const membershipsQuery = query(
+    collectionGroup(db, "anggota"),
+    where("uid", "==", userId),
+    where("status", "==", "aktif"),
+  );
+  const stopSessions = new Map<string, () => void>();
+  const sessionsByPracticum = new Map<string, Sesi[]>();
+
+  const publish = () => {
+    const unique = new Map<string, Sesi>();
+    for (const sessions of sessionsByPracticum.values()) {
+      for (const session of sessions) {
+        if (session.status !== "diarsipkan") {
+          unique.set(`${session.kelasId}/${session.praktikumId}/${session.id}`, session);
+        }
+      }
+    }
+    onChange([...unique.values()].sort((a, b) =>
+      `${a.tanggal}T${a.jamMulai}`.localeCompare(`${b.tanggal}T${b.jamMulai}`),
+    ));
+  };
+
+  const stopMemberships = onSnapshot(membershipsQuery, (snapshot) => {
+    const targets = snapshot.docs.flatMap((membership) => {
+      const parts = membership.ref.path.split("/");
+      return parts.length === 6
+        ? [{ kelasId: parts[1], praktikumId: parts[3], legacy: false }]
+        : parts.length === 4
+          ? [{ kelasId: parts[1], praktikumId: `legacy-${parts[1]}`, legacy: true }]
+        : [];
+    });
+    const targetKeys = new Set(targets.map(({ kelasId, praktikumId }) => `${kelasId}/${praktikumId}`));
+
+    for (const [key, stop] of stopSessions) {
+      if (!targetKeys.has(key)) {
+        stop();
+        stopSessions.delete(key);
+        sessionsByPracticum.delete(key);
+      }
+    }
+
+    for (const { kelasId, praktikumId, legacy } of targets) {
+      const key = `${kelasId}/${praktikumId}`;
+      if (stopSessions.has(key)) continue;
+      const sessionsCollection = legacy
+        ? collection(db, "kelas", kelasId, "sesi")
+        : collection(db, "kelas", kelasId, "praktikum", praktikumId, "sesi");
+      const stop = onSnapshot(sessionsCollection, (sessionSnapshot) => {
+        const sessions = sessionSnapshot.docs
+          .map((item) => bacaSesi(item.id, item.data(), kelasId, praktikumId, legacy))
+          .filter((item): item is Sesi => item !== null);
+        sessionsByPracticum.set(key, sessions);
+        publish();
+      }, onError);
+      stopSessions.set(key, stop);
+    }
+    publish();
+  }, onError);
+
+  return () => {
+    stopMemberships();
+    for (const stop of stopSessions.values()) stop();
+    stopSessions.clear();
+    sessionsByPracticum.clear();
+  };
 }
 
 function hitungJarakMeter(
