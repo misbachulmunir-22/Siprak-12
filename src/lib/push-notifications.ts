@@ -15,6 +15,9 @@ import { AndroidImportance } from "expo-notifications";
 import { Platform } from "react-native";
 
 const db = getFirestore();
+const tokenPushPerUid = new Map<string, string>();
+const prosesDaftarToken = new Map<string, Promise<string | null>>();
+const JUMLAH_PERCOBAAN_TOKEN_PUSH = 3;
 
 export type DataPush = Record<string, string>;
 
@@ -27,7 +30,30 @@ Notifications.setNotificationHandler({
   }),
 });
 
-export async function daftarkanPushToken(uid: string): Promise<string | null> {
+export function daftarkanPushToken(uid: string): Promise<string | null> {
+  const prosesLama = prosesDaftarToken.get(uid);
+  if (prosesLama) return prosesLama;
+
+  const proses = daftarkanPushTokenInternal(uid);
+  prosesDaftarToken.set(uid, proses);
+
+  void proses.then(
+    () => {
+      if (prosesDaftarToken.get(uid) === proses) {
+        prosesDaftarToken.delete(uid);
+      }
+    },
+    () => {
+      if (prosesDaftarToken.get(uid) === proses) {
+        prosesDaftarToken.delete(uid);
+      }
+    },
+  );
+
+  return proses;
+}
+
+async function daftarkanPushTokenInternal(uid: string): Promise<string | null> {
   if (Platform.OS !== "android" && Platform.OS !== "ios") return null;
 
   if (Platform.OS === "android") {
@@ -57,7 +83,8 @@ export async function daftarkanPushToken(uid: string): Promise<string | null> {
     throw new Error("EAS projectId belum ditemukan.");
   }
 
-  const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
+  const token = await ambilExpoPushToken(projectId);
+  tokenPushPerUid.set(uid, token);
 
   const keanggotaan = await getDocs(
     query(
@@ -93,25 +120,6 @@ export async function daftarkanPushToken(uid: string): Promise<string | null> {
 
   await Promise.all(
     [...praktikumAktif.values()].map(async ({ kelasId, praktikumId }) => {
-      const tokenCollection = collection(
-        db,
-        "kelas",
-        kelasId,
-        "praktikum",
-        praktikumId,
-        "pushTokens",
-      );
-
-      const tokenLama = await getDocs(
-        query(tokenCollection, where("uid", "==", uid)),
-      );
-
-      await Promise.all(
-        tokenLama.docs
-          .filter((item) => item.id !== token)
-          .map((item) => deleteDoc(item.ref)),
-      );
-
       await setDoc(
         doc(
           db,
@@ -133,6 +141,84 @@ export async function daftarkanPushToken(uid: string): Promise<string | null> {
   );
 
   return token;
+}
+
+async function ambilExpoPushToken(projectId: string): Promise<string> {
+  let errorTerakhir: unknown;
+
+  for (
+    let percobaan = 1;
+    percobaan <= JUMLAH_PERCOBAAN_TOKEN_PUSH;
+    percobaan++
+  ) {
+    try {
+      return (
+        await Notifications.getExpoPushTokenAsync({ projectId })
+      ).data;
+    } catch (error) {
+      errorTerakhir = error;
+
+      if (percobaan < JUMLAH_PERCOBAAN_TOKEN_PUSH) {
+        await new Promise((resolve) => setTimeout(resolve, percobaan * 1500));
+      }
+    }
+  }
+
+  throw errorTerakhir;
+}
+
+export async function hapusPushTokenPerangkat(uid: string): Promise<void> {
+  const prosesPendaftaran = prosesDaftarToken.get(uid);
+
+  if (prosesPendaftaran) {
+    await prosesPendaftaran.catch(() => null);
+  }
+
+  let tokenPerangkat = tokenPushPerUid.get(uid);
+
+  if (!tokenPerangkat) {
+    const projectId =
+      Constants.expoConfig?.extra?.eas?.projectId ??
+      Constants.easConfig?.projectId;
+
+    if (!projectId) {
+      console.warn("[push logout] Project ID tidak tersedia; logout tetap aman.");
+      return;
+    }
+
+    try {
+      tokenPerangkat = await ambilExpoPushToken(projectId);
+      tokenPushPerUid.set(uid, tokenPerangkat);
+    } catch (error) {
+      console.warn(
+        "[push logout] Token perangkat tidak bisa diambil; pembersihan dilewati.",
+        error,
+      );
+      return;
+    }
+  }
+
+  const semuaTokenUid = await getDocs(
+    query(collectionGroup(db, "pushTokens"), where("uid", "==", uid)),
+  );
+
+  const tokenMilikPerangkat = semuaTokenUid.docs.filter(
+    (item) => item.data().token === tokenPerangkat,
+  );
+
+  if (tokenMilikPerangkat.length === 0) {
+    console.warn("[push logout] Dokumen token perangkat tidak ditemukan.", {
+      jumlahTokenAkun: semuaTokenUid.size,
+    });
+  }
+
+  await Promise.all(tokenMilikPerangkat.map((item) => deleteDoc(item.ref)));
+
+  console.info("[push logout] Dokumen token perangkat dihapus:", {
+    jumlah: tokenMilikPerangkat.length,
+  });
+
+  tokenPushPerUid.delete(uid);
 }
 
 async function kirimKeToken(
